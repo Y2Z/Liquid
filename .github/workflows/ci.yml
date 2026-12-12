@@ -26,7 +26,7 @@ jobs:
           - os: ubuntu-24.04
             qt: 6
           # Qt 6 from the Qt online repository
-          - os: macos-14
+          - os: macos-15
             qt: 6
           - os: windows-2022
             qt: 6
