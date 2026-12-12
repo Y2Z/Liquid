@@ -33,3 +33,15 @@ QTableWidget QPushButton.liquidAppsListButtonRun:hover {
 QTableWidget QPushButton.liquidAppsListButtonStop:hover {
     background-color: rgba(255, 140, 0, 0.25);
 }
+
+/* Popups (shown within Liquid apps' windows) */
+#liquidAppPopup {
+    border: 1px solid #999;
+    background: #fff;
+}
+#liquidAppPopupTitleBar {
+    background: #eee;
+}
+#liquidAppPopupCloseButton:hover {
+    color: rgba(220, 0, 0, 1);
+}

@@ -63,3 +63,15 @@ QScrollBar::sub-line:vertical {
     subcontrol-position: top;
     subcontrol-origin: margin;
 }
+
+/* Popups (shown within Liquid apps' windows) */
+#liquidAppPopup {
+    border: 1px solid #555;
+    background: #111;
+}
+#liquidAppPopupTitleBar {
+    background: #222;
+}
+#liquidAppPopupCloseButton:hover {
+    color: rgba(255, 80, 80, 1);
+}

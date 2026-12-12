@@ -29,6 +29,7 @@ HEADERS     += inc/lqd.h \
                inc/liquidappicon.hpp \
                inc/liquidapplauncher.hpp \
                inc/liquidapplocalstorage.hpp \
+               inc/liquidapppopup.hpp \
                inc/liquidapprequests.hpp \
                inc/liquidappcookiejar.hpp \
                inc/liquidappconfigwindow.hpp \
@@ -44,6 +45,7 @@ SOURCES     += src/liquid.cpp \
                src/liquidappicon.cpp \
                src/liquidapplauncher.cpp \
                src/liquidapplocalstorage.cpp \
+               src/liquidapppopup.cpp \
                src/liquidapprequests.cpp \
                src/liquidappcookiejar.cpp \
                src/liquidappconfigwindow.cpp \

@@ -74,6 +74,12 @@
 #define LQD_REQUESTS_MAX_PER_HOST  1000 // Distinct requests kept track of per host
 #define LQD_REQUESTS_TOP_COUNT     10   // Most frequent requests shown per host
 #define LQD_REQUESTS_TOOLTIP_URL_LENGTH 160 // Characters of URLs shown (longer ones get cut short)
+#define LQD_POPUP_DEFAULT_WIDTH  600 // CSS pixels (popups get zoomed the same way the Liquid app is)
+#define LQD_POPUP_DEFAULT_HEIGHT 700
+#define LQD_POPUP_MIN_WIDTH      160
+#define LQD_POPUP_MIN_HEIGHT     120
+#define LQD_POPUP_OBJECT_NAME    "liquidAppPopup" // For styling popups (and their title bars, see res/styles/)
+#define LQD_POPUP_REVEAL_DELAY   500 // Milliseconds to wait for a popup's page to start loading before showing it anyway
 #define LQD_COLOR_SCHEME_EMULATION_DELAY 1000              // Milliseconds for the hidden DevTools frontend to settle before switching color schemes
 #define LQD_INSTANCE_STOP_TIMEOUT        5000              // Milliseconds to wait for a Liquid app to quit
 
@@ -118,6 +124,7 @@
 #define LQD_CFG_KEY_NAME_COLOR_SCHEME            "ColorScheme" // text: "light" or "dark", system's if unset
 #define LQD_CFG_KEY_NAME_CUSTOM_BG_COLOR         "CustomBackgroundColor" // text
 #define LQD_CFG_KEY_NAME_LAUNCHERS              "Launchers" // text, newline-separated paths of launchers made by dragging the Liquid app out of Liquid
+#define LQD_CFG_KEY_NAME_ALLOW_POPUPS            "AllowPopups" // boolean, defaults to FALSE
 #define LQD_CFG_KEY_NAME_ENABLE_JS               "EnableJS" // boolean, defaults to FALSE
 #define LQD_CFG_KEY_NAME_HIDE_SCROLLBARS         "HideScrollBars" // boolean, defaults to FALSE
 #define LQD_CFG_KEY_NAME_ICON                    "Icon" // text
