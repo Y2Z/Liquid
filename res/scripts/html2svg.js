@@ -12,12 +12,22 @@
 // window.lqdHtml2Svg (as a JSON string), for Liquid to pick it up once it's marked as done.
 
 (() => {
-    const state = window.lqdHtml2Svg = { done: false, result: null, error: null };
+    const state = window.lqdHtml2Svg = {
+        done: false,
+        result: null,
+        error: null,
+        stage: "init",
+        pending: 0,
+        finishNow: null,
+    };
 
+    try {
     const MAX_ITEMS = 500000;
     const MAX_IMAGE_SCALE = 2; // Raster images get embedded at up to 2x their displayed size
     const MAX_CANVAS_AREA = 16 * 1024 * 1024; // Cap offscreen canvas memory (~64 MB RGBA)
     const MAX_IFRAME_DEPTH = 8;
+    const IMAGE_LOAD_TIMEOUT_MS = 5000;
+    const TASKS_WAIT_TIMEOUT_MS = 15000;
     const SVG_NS = "http://www.w3.org/2000/svg";
     const XLINK_NS = "http://www.w3.org/1999/xlink";
 
@@ -457,9 +467,9 @@
 
             if (tokens.length >= 1 && tokens.length <= 4) {
                 const top = resolveLength(tokens[0], aabbRect.h);
-                const right = resolveLength(tokens[1] ?? tokens[0], aabbRect.w);
-                const bottom = resolveLength(tokens[2] ?? tokens[0], aabbRect.h);
-                const left = resolveLength(tokens[3] ?? tokens[1] ?? tokens[0], aabbRect.w);
+                const right = resolveLength(tokens[1] !== undefined ? tokens[1] : tokens[0], aabbRect.w);
+                const bottom = resolveLength(tokens[2] !== undefined ? tokens[2] : tokens[0], aabbRect.h);
+                const left = resolveLength(tokens[3] !== undefined ? tokens[3] : (tokens[1] !== undefined ? tokens[1] : tokens[0]), aabbRect.w);
 
                 const insetBox = {
                     x: aabbRect.x + left,
@@ -472,11 +482,16 @@
 
                 if (roundPart) {
                     const rTokens = roundPart.trim().split(/\s+/).filter(Boolean);
+                    const minDim = Math.min(insetBox.w, insetBox.h);
+                    const r0 = rTokens[0] || "0";
+                    const r1 = rTokens[1] !== undefined ? rTokens[1] : r0;
+                    const r2 = rTokens[2] !== undefined ? rTokens[2] : r0;
+                    const r3 = rTokens[3] !== undefined ? rTokens[3] : r1;
                     const rVals = [
-                        resolveLength(rTokens[0] || "0", Math.min(insetBox.w, insetBox.h)),
-                        resolveLength(rTokens[1] ?? rTokens[0] ?? "0", Math.min(insetBox.w, insetBox.h)),
-                        resolveLength(rTokens[2] ?? rTokens[0] ?? "0", Math.min(insetBox.w, insetBox.h)),
-                        resolveLength(rTokens[3] ?? rTokens[1] ?? rTokens[0] ?? "0", Math.min(insetBox.w, insetBox.h)),
+                        resolveLength(r0, minDim),
+                        resolveLength(r1, minDim),
+                        resolveLength(r2, minDim),
+                        resolveLength(r3, minDim),
                     ];
                     clipRadii = clampRadii(rVals, insetBox);
                 }
@@ -1319,9 +1334,14 @@
     const metricsCanvas = document.createElement("canvas");
     const metricsContext = metricsCanvas.getContext("2d");
     const fontMetricsCache = new Map();
-    const graphemeSegmenter = (typeof Intl !== "undefined" && typeof Intl.Segmenter === "function")
-        ? new Intl.Segmenter(undefined, { granularity: "grapheme" })
-        : null;
+    let graphemeSegmenter = null;
+    try {
+        if (typeof Intl !== "undefined" && typeof Intl.Segmenter === "function") {
+            graphemeSegmenter = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+        }
+    } catch (error) {
+        graphemeSegmenter = null;
+    }
 
     function getRangeForDocument(doc) {
         let range = rangeByDoc.get(doc);
@@ -1731,7 +1751,7 @@
                 }
             }
 
-            bIndex = lineEndB;
+            bIndex = Math.max(bIndex + 1, lineEndB);
 
             if (preservesNewlines && bIndex < numBounds && text[boundaries[bIndex]] === "\n") {
                 bIndex++;
@@ -2016,7 +2036,9 @@
             let x = (pseudo === "::before") ? contentBox.x : Math.max(contentBox.x, contentBox.x + contentBox.w - w);
             let y = contentBox.y + Math.max(0, (contentBox.h - h) / 2);
 
-            if (!context.transform && pseudoStyle.display === "inline" && element.childNodes.length > 0) {
+            if (!context.transform && pseudoStyle.display === "inline" &&
+                element !== context.doc.documentElement && element !== context.doc.body &&
+                element.childNodes.length > 0 && element.childNodes.length <= 32) {
                 const range = getRangeForDocument(context.doc);
                 range.selectNodeContents(element);
                 const childRects = getNonEmptyRects(range);
@@ -2254,9 +2276,16 @@
             const textAlign = style.textAlign || defaultAlign;
 
             // Wrap long lines in <textarea>
-            const paintedLines = (tagName === "textarea")
-                ? lines.flatMap((line) => wrapFormLine(line, contentRect.w, style))
-                : lines;
+            let paintedLines = lines;
+            if (tagName === "textarea") {
+                paintedLines = [];
+                for (const line of lines) {
+                    const wrapped = wrapFormLine(line, contentRect.w, style);
+                    for (const part of wrapped) {
+                        paintedLines.push(part);
+                    }
+                }
+            }
 
             // Single-line controls center their text vertically, multi-line ones start at the top
             const firstLineTop = (tagName === "textarea")
@@ -2395,6 +2424,10 @@
     }
 
     function loadImage(url) {
+        if (!url) {
+            return Promise.resolve(null);
+        }
+
         const isBlob = url.startsWith("blob:");
 
         if (!isBlob) {
@@ -2412,7 +2445,27 @@
         }
 
         image.src = url;
-        const promise = image.decode().then(() => image, () => null);
+        const decodePromise = image.decode().then(() => image, () => null);
+        const promise = new Promise((resolve) => {
+            let settled = false;
+            let timerId = null;
+
+            const done = (val) => {
+                if (!settled) {
+                    settled = true;
+                    if (timerId !== null && typeof clearTimeout === "function") {
+                        clearTimeout(timerId);
+                    }
+                    resolve(val);
+                }
+            };
+
+            if (!isBlob && !url.startsWith("data:") && typeof setTimeout === "function") {
+                timerId = setTimeout(() => done(null), IMAGE_LOAD_TIMEOUT_MS);
+            }
+
+            decodePromise.then(done, () => done(null));
+        });
 
         if (!isBlob) {
             imageLoadCache.set(url, promise);
@@ -2460,85 +2513,93 @@
         const contentRadii = insetRadiiByEdges(radii, innerEdges, contentRect);
 
         if (element.localName === "img") {
-            const source = element.currentSrc || element.src || "";
-            const preferJpeg = /^data:image\/jpe?g|\.jpe?g($|[?#])/i.test(source);
-
             if (!element.complete || element.naturalWidth === 0) {
-                if (source) {
-                    const placeholder = pushItem({
-                        type: "image",
-                        rect: rectData(contentRect),
-                        image: -1,
-                        preserveAspectRatio: "none",
-                        radii: contentRadii,
-                    }, context);
-
-                    pendingTasks.push(loadImage(source).then((loaded) => {
-                        if (!loaded || loaded.naturalWidth === 0) {
-                            return;
-                        }
-                        const fitted = computeObjectFitRect(style, contentRect, loaded.naturalWidth, loaded.naturalHeight, "fill");
-                        placeholder.rect = rectData(fitted.drawRect);
-                        if (fitted.needsClip && !context.transform) {
-                            placeholder.clip = addClip(context.clip, contentRect, contentRadii);
-                            placeholder.radii = null;
-                        }
-                        const dataUrl = rasterize(loaded, loaded.naturalWidth, loaded.naturalHeight, contentRect.w, contentRect.h, preferJpeg);
-                        placeholder.image = registerImage(dataUrl);
-                    }));
-                } else {
-                    skippedImageCount++;
-                }
+                skippedImageCount++;
                 return;
             }
 
+            const source = element.currentSrc || element.src || "";
+            const preferJpeg = /^data:image\/jpe?g|\.jpe?g($|[?#])/i.test(source);
             const fitted = computeObjectFitRect(style, contentRect, element.naturalWidth, element.naturalHeight, "fill");
             const cacheKey = source ? `${source}|${Math.round(contentRect.w)}x${Math.round(contentRect.h)}|${preferJpeg ? 1 : 0}` : null;
-            let imageIndex = cacheKey ? imgRasterCache.get(cacheKey) : undefined;
+            let cached = cacheKey ? imgRasterCache.get(cacheKey) : undefined;
 
-            if (imageIndex === undefined) {
-                const dataUrl = rasterize(element, element.naturalWidth, element.naturalHeight, contentRect.w, contentRect.h, preferJpeg);
-
-                if (dataUrl) {
-                    imageIndex = registerImage(dataUrl);
-                    if (cacheKey) {
-                        imgRasterCache.set(cacheKey, imageIndex);
-                    }
-                } else if (source && !source.startsWith("data:")) {
-                    // Canvas was tainted because the <img> lacked crossorigin="anonymous"; retry via CORS fetch
-                    let itemContext = context;
-                    let itemRadii = contentRadii;
-                    if (fitted.needsClip && !context.transform) {
-                        itemContext = { ...context, clip: addClip(context.clip, contentRect, contentRadii) };
-                        itemRadii = null;
-                    }
-                    const placeholder = pushItem({
-                        type: "image",
-                        rect: rectData(fitted.drawRect),
-                        image: -1,
-                        preserveAspectRatio: "none",
-                        radii: itemRadii,
-                    }, itemContext);
-
-                    pendingTasks.push(loadImage(source).then((corsImg) => {
-                        if (corsImg) {
-                            const retryUrl = rasterize(corsImg, corsImg.naturalWidth, corsImg.naturalHeight, contentRect.w, contentRect.h, preferJpeg);
-                            const idx = registerImage(retryUrl);
-                            if (idx >= 0) {
-                                placeholder.image = idx;
-                                if (cacheKey) {
-                                    imgRasterCache.set(cacheKey, idx);
-                                }
-                            }
-                        }
-                    }));
-                    return;
-                } else {
-                    imageIndex = -1;
-                }
+            if (typeof cached === "number") {
+                pushImageItem(cached, fitted.drawRect, contentRect, contentRadii, fitted.needsClip, context);
+                return;
             }
 
-            pushImageItem(imageIndex, fitted.drawRect, contentRect, contentRadii, fitted.needsClip, context);
+            if (cached && typeof cached.then === "function") {
+                let itemContext = context;
+                let itemRadii = contentRadii;
+                if (fitted.needsClip && !context.transform) {
+                    itemContext = { ...context, clip: addClip(context.clip, contentRect, contentRadii) };
+                    itemRadii = null;
+                }
+                const placeholder = pushItem({
+                    type: "image",
+                    rect: rectData(fitted.drawRect),
+                    image: -1,
+                    preserveAspectRatio: "none",
+                    radii: itemRadii,
+                }, itemContext);
+
+                pendingTasks.push(cached.then((idx) => {
+                    if (idx >= 0) {
+                        placeholder.image = idx;
+                    }
+                }));
+                return;
+            }
+
+            const dataUrl = rasterize(element, element.naturalWidth, element.naturalHeight, contentRect.w, contentRect.h, preferJpeg);
+
+            if (dataUrl) {
+                const imageIndex = registerImage(dataUrl);
+                if (cacheKey) {
+                    imgRasterCache.set(cacheKey, imageIndex);
+                }
+                pushImageItem(imageIndex, fitted.drawRect, contentRect, contentRadii, fitted.needsClip, context);
+            } else if (source && /^https?:\/\//i.test(source)) {
+                // Canvas was tainted because the <img> lacked crossorigin="anonymous"; retry once via CORS fetch
+                let itemContext = context;
+                let itemRadii = contentRadii;
+                if (fitted.needsClip && !context.transform) {
+                    itemContext = { ...context, clip: addClip(context.clip, contentRect, contentRadii) };
+                    itemRadii = null;
+                }
+                const placeholder = pushItem({
+                    type: "image",
+                    rect: rectData(fitted.drawRect),
+                    image: -1,
+                    preserveAspectRatio: "none",
+                    radii: itemRadii,
+                }, itemContext);
+
+                const retryTask = loadImage(source).then((corsImg) => {
+                    if (!corsImg) {
+                        return -1;
+                    }
+                    const retryUrl = rasterize(corsImg, corsImg.naturalWidth, corsImg.naturalHeight, contentRect.w, contentRect.h, preferJpeg);
+                    const idx = registerImage(retryUrl);
+                    if (cacheKey) {
+                        imgRasterCache.set(cacheKey, idx);
+                    }
+                    return idx;
+                });
+
+                if (cacheKey) {
+                    imgRasterCache.set(cacheKey, retryTask);
+                }
+
+                pendingTasks.push(retryTask.then((idx) => {
+                    if (idx >= 0) {
+                        placeholder.image = idx;
+                    }
+                }));
+            } else {
+                skippedImageCount++;
+            }
         } else if (element.localName === "canvas") {
             const fitted = computeObjectFitRect(style, contentRect, element.width, element.height, "fill");
             const dataUrl = rasterize(element, element.width, element.height, contentRect.w, contentRect.h, false);
@@ -2704,13 +2765,15 @@
         if (!task) {
             const url = URL.createObjectURL(new Blob([markup], { type: "image/svg+xml" }));
             task = loadImage(url).then((image) => {
+                URL.revokeObjectURL(url);
                 if (!image) {
                     return -1;
                 }
                 const dataUrl = rasterize(image, contentRect.w * scale, contentRect.h * scale, contentRect.w, contentRect.h, false);
                 return registerImage(dataUrl);
-            }).finally(() => {
+            }, () => {
                 URL.revokeObjectURL(url);
+                return -1;
             });
             svgRasterCache.set(cacheKey, task);
         }
@@ -2766,8 +2829,8 @@
         const parsedLayers = layers.map((layer) => {
             const urlMatch = /^url\(\s*(["']?)([\s\S]*)\1\s*\)$/.exec(layer);
 
-            if (urlMatch) {
-                return { kind: "url", url: urlMatch[2] };
+            if (urlMatch && urlMatch[2].trim()) {
+                return { kind: "url", url: urlMatch[2].trim() };
             }
 
             if (/^(repeating-)?(linear|radial)-gradient\(/i.test(layer)) {
@@ -3475,9 +3538,55 @@
             }
         }
 
+        state.stage = "walking";
         walkElement(documentElement, { ...rootContext, target: rootSC.flow }, rootSC);
 
-        await Promise.all(pendingTasks);
+        if (pendingTasks.length > 0) {
+            state.stage = "waiting-tasks";
+            state.pending = pendingTasks.length;
+
+            await new Promise((resolve) => {
+                let remaining = pendingTasks.length;
+                let settled = false;
+                let timerId = null;
+
+                const finish = () => {
+                    if (!settled) {
+                        settled = true;
+                        state.finishNow = null;
+                        if (timerId !== null && typeof clearTimeout === "function") {
+                            clearTimeout(timerId);
+                        }
+                        resolve();
+                    }
+                };
+
+                state.finishNow = finish;
+
+                if (typeof setTimeout === "function") {
+                    timerId = setTimeout(finish, TASKS_WAIT_TIMEOUT_MS);
+                }
+
+                for (const task of pendingTasks) {
+                    Promise.resolve(task).then(
+                        () => {
+                            state.pending = --remaining;
+                            if (remaining === 0) {
+                                finish();
+                            }
+                        },
+                        () => {
+                            state.pending = --remaining;
+                            if (remaining === 0) {
+                                finish();
+                            }
+                        }
+                    );
+                }
+            });
+        }
+
+        state.stage = "serializing";
 
         const allItems = [];
         flattenStackingContext(rootSC, allItems);
@@ -3497,9 +3606,16 @@
         };
     })().then((result) => {
         state.result = JSON.stringify(result);
+        state.stage = "done";
         state.done = true;
     }).catch((error) => {
         state.error = String((error && error.message) || error);
+        state.stage = "error";
         state.done = true;
     });
+    } catch (error) {
+        state.error = String((error && error.message) || error);
+        state.stage = "error";
+        state.done = true;
+    }
 })();
