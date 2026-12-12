@@ -21,6 +21,7 @@ class LiquidAppFind;
 class LiquidAppIcon;
 class LiquidAppIconFetcher;
 class LiquidAppLocalStorage;
+class LiquidAppPopup;
 class LiquidAppRequests;
 class LiquidAppWebPage;
 class SnapshotFlashOverlay;
@@ -57,6 +58,10 @@ public slots:
     void watchRequests(QLocalSocket* connection);
     // Navigation that Liquid didn't let happen (or sent to the web browser), see LiquidAppRequests::record()
     void recordRequest(const QUrl& url, const QString& method);
+    // Whether the Liquid app is allowed to load things from where the URL points to
+    bool isUrlAllowed(const QUrl& url);
+    // A popup window's page (or nothing, if the Liquid app isn't allowed to open popups)
+    QWebEnginePage* createPopup(const QWebEnginePage::WebWindowType type);
     void setScrollBarsHidden(const bool hidden);
     void onIconChanged(QIcon icon);
     void stopLoadingOrExitFullScreenMode(void);
@@ -112,6 +117,9 @@ private:
 
     // Keeps track of where the Liquid app's pages make requests to (for settings to show)
     LiquidAppRequests* liquidAppRequests = Q_NULLPTR;
+
+    // Popups the Liquid app's pages have opened (shown within its window)
+    QList<QPointer<LiquidAppPopup>> popups;
 
     // Web pages can only be told which color scheme to use upon start: switching it while running is done by emulating it
     // through a hidden DevTools frontend (in-process, nothing gets exposed), kept only while it differs from the initial one

@@ -640,6 +640,18 @@ LiquidAppConfigDialog::LiquidAppConfigDialog(QWidget* parent, QString liquidAppN
             jsTabWidgetLayout->addWidget(enableJavaScriptCheckBox);
         }
 
+        // Allow popups checkbox
+        {
+            allowPopupsCheckBox = new QCheckBox(tr("Allow popups"), this);
+            allowPopupsCheckBox->setCursor(Qt::PointingHandCursor);
+            allowPopupsCheckBox->setToolTip(tr("Lets pages open windows of their own (e.g. for signing in), "
+                                               "which load only from the same domains the Liquid app is allowed to use"));
+            // Unchecked by default (when creating new Liquid app)
+            allowPopupsCheckBox->setChecked(isEditingExistingBool && existingLiquidAppConfig->value(LQD_CFG_KEY_NAME_ALLOW_POPUPS, false).toBool());
+
+            jsTabWidgetLayout->addWidget(allowPopupsCheckBox);
+        }
+
         // Additonal JavaScript code text area
         {
             jsTabWidgetLayout->addWidget(separator());
@@ -1134,6 +1146,11 @@ void LiquidAppConfigDialog::save()
     // Enable JS
     {
         tempLiquidAppConfig->setValue(LQD_CFG_KEY_NAME_ENABLE_JS, enableJavaScriptCheckBox->isChecked());
+        if (allowPopupsCheckBox->isChecked()) {
+            tempLiquidAppConfig->setValue(LQD_CFG_KEY_NAME_ALLOW_POPUPS, true);
+        } else {
+            tempLiquidAppConfig->remove(LQD_CFG_KEY_NAME_ALLOW_POPUPS);
+        }
     }
 
     // Allow cookies

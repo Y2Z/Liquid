@@ -86,6 +86,11 @@ bool LiquidAppWebPage::acceptNavigationRequest(const QUrl& reqUrl, const QWebEng
     return true;
 }
 
+QWebEnginePage* LiquidAppWebPage::createWindow(QWebEnginePage::WebWindowType type)
+{
+    return liquidAppWindow->createPopup(type);
+}
+
 void LiquidAppWebPage::authenticationRequired(const QUrl& requestUrl, QAuthenticator* authenticator)
 {
     dialogWidget = new QDialog(liquidAppWindow, Qt::FramelessWindowHint);

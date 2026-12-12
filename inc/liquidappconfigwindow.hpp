@@ -104,6 +104,7 @@ private:
 
     // JavaScript tab
     QCheckBox* enableJavaScriptCheckBox;
+    QCheckBox* allowPopupsCheckBox;
     QLabel* additionalJsLabel;
     QPlainTextEdit* additionalJsTextArea;
 

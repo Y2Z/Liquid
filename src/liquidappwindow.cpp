@@ -33,6 +33,7 @@
 #include "liquidappicon.hpp"
 #include "liquidapplauncher.hpp"
 #include "liquidapplocalstorage.hpp"
+#include "liquidapppopup.hpp"
 #include "liquidapprequests.hpp"
 #include "liquidappconfigwindow.hpp"
 #include "liquidappcookiejar.hpp"
@@ -353,6 +354,17 @@ LiquidAppWindow::~LiquidAppWindow(void)
 {
     saveLiquidAppConfig();
 
+    // Pages have to be gone before the profile they belong to (popups and the DevTools frontend would otherwise outlive it)
+    const QList<QPointer<LiquidAppPopup>> openPopups = popups; // (they get taken off the list as they're deleted)
+    for (const QPointer<LiquidAppPopup>& popup : openPopups) {
+        delete popup.data();
+    }
+    if (colorSchemeDevToolsPage != Q_NULLPTR) {
+        page()->setDevToolsPage(Q_NULLPTR);
+        delete colorSchemeDevToolsPage;
+        colorSchemeDevToolsPage = Q_NULLPTR;
+    }
+
     delete liquidAppWebPage;
     delete liquidAppWebProfile;
 }
@@ -365,6 +377,11 @@ void LiquidAppWindow::attemptToSetZoomFactorTo(const qreal desiredZoomFactor)
     for (; i < ilen; i++) {
         if (qFuzzyCompare(zoomFactors[i], desiredZoomFactor)) {
             setZoomFactor(zoomFactors[i]);
+            for (const QPointer<LiquidAppPopup>& popup : popups) {
+                if (!popup.isNull()) {
+                    popup->setZoom(zoomFactor());
+                }
+            }
             return;
         }
     }
@@ -373,6 +390,11 @@ void LiquidAppWindow::attemptToSetZoomFactorTo(const qreal desiredZoomFactor)
     for (i = 0; i < ilen; i++) {
         if ((i == 0 || zoomFactors[i - 1] < desiredZoomFactor) && (i == ilen - 1 || zoomFactors[i + 1] > desiredZoomFactor)) {
             setZoomFactor(zoomFactors[i]);
+            for (const QPointer<LiquidAppPopup>& popup : popups) {
+                if (!popup.isNull()) {
+                    popup->setZoom(zoomFactor());
+                }
+            }
             return;
         }
     }
@@ -627,7 +649,8 @@ bool LiquidAppWindow::eventFilter(QObject* watched, QEvent* event)
         }
     }
 
-    if (watched->parent() == this) {
+    // (popups are shown within the Liquid app's window, but what happens in them is theirs)
+    if (watched->parent() == this && watched->objectName() != LQD_POPUP_OBJECT_NAME) {
         switch (event->type()) {
             case QEvent::Wheel:
                 if (handleWheelEvent(static_cast<QWheelEvent*>(event))) {
@@ -975,6 +998,8 @@ void LiquidAppWindow::applyWebSettings(void)
 {
     settings()->setAttribute(QWebEngineSettings::JavascriptEnabled,
                              liquidAppConfig->value(LQD_CFG_KEY_NAME_ENABLE_JS, false).toBool());
+    settings()->setAttribute(QWebEngineSettings::JavascriptCanOpenWindows,
+                             liquidAppConfig->value(LQD_CFG_KEY_NAME_ALLOW_POPUPS, false).toBool());
 
     setScrollBarsHidden(liquidAppConfig->value(LQD_CFG_KEY_NAME_HIDE_SCROLLBARS, false).toBool());
 
@@ -1242,6 +1267,13 @@ void LiquidAppWindow::resizeEvent(QResizeEvent* event)
     // Keep the search box in the middle
     if (find != Q_NULLPTR) {
         find->updateGeometry();
+    }
+
+    // Keep popups within the window
+    for (const QPointer<LiquidAppPopup>& popup : popups) {
+        if (!popup.isNull()) {
+            popup->keepWithinLiquidAppWindow();
+        }
     }
 }
 
@@ -2015,6 +2047,7 @@ void LiquidAppWindow::setFrameless(const bool frameless)
     if (wasVisible) {
         recreateNativeWindow();
     }
+
 }
 
 void LiquidAppWindow::setScrollBarsHidden(const bool hidden)
@@ -2198,4 +2231,24 @@ void LiquidAppWindow::watchRequests(QLocalSocket* connection)
 void LiquidAppWindow::recordRequest(const QUrl& url, const QString& method)
 {
     liquidAppRequests->record(url, method);
+}
+
+bool LiquidAppWindow::isUrlAllowed(const QUrl& url)
+{
+    return liquidAppRequests->isAllowed(url);
+}
+
+QWebEnginePage* LiquidAppWindow::createPopup(const QWebEnginePage::WebWindowType type)
+{
+    if (!liquidAppConfig->value(LQD_CFG_KEY_NAME_ALLOW_POPUPS, false).toBool()) {
+        return Q_NULLPTR;
+    }
+
+    LiquidAppPopup* popup = new LiquidAppPopup(this, type);
+    popups << QPointer<LiquidAppPopup>(popup);
+    connect(popup, &QObject::destroyed, this, [this]() {
+        popups.removeAll(QPointer<LiquidAppPopup>());
+    });
+
+    return popup->page();
 }

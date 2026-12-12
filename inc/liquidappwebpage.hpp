@@ -27,6 +27,8 @@ signals:
 
 protected:
     bool acceptNavigationRequest(const QUrl& reqUrl, const QWebEnginePage::NavigationType navReqType, const bool isMainFrame) override;
+    // Popups (if the Liquid app is allowed to open them)
+    QWebEnginePage* createWindow(QWebEnginePage::WebWindowType type) override;
 
 private:
 #if QT_VERSION < QT_VERSION_CHECK(6, 0, 0)

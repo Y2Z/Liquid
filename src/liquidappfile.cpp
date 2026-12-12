@@ -39,6 +39,7 @@ struct AttributeMapping {
 
 const AttributeMapping ATTRIBUTE_MAPPINGS[] = {
     { LQD_CFG_KEY_NAME_ENABLE_JS,               "javascript", "enabled" },
+    { LQD_CFG_KEY_NAME_ALLOW_POPUPS,            "popups",     "enabled" },
     { LQD_CFG_KEY_NAME_ALLOW_COOKIES,           "cookies",    "enabled" },
     { LQD_CFG_KEY_NAME_ALLOW_3RD_PARTY_COOKIES, "cookies",    "third-party" },
     { LQD_CFG_KEY_NAME_WIN_X,                   "window",     "x" },
