@@ -1588,6 +1588,8 @@ void LiquidAppWindow::takeVectorSnapshot(void)
     QApplication::setOverrideCursor(Qt::WaitCursor);
 
     bool isDone = false;
+    QString lastStage;
+    int lastPending = 0;
 
     if (waitForDocumentToFinishLoading()) {
         // The script walks the page asynchronously, and reports back by setting window.lqdHtml2Svg.done to true
@@ -1595,11 +1597,30 @@ void LiquidAppWindow::takeVectorSnapshot(void)
 
         QElapsedTimer timer;
         timer.start();
+        bool triggeredFinish = false;
 
         while (!snapshotCancelled && timer.elapsed() < LQD_VECTOR_SNAPSHOT_TIMEOUT) {
-            if (runJavaScriptSync("window.lqdHtml2Svg ? window.lqdHtml2Svg.done === true : false").toBool()) {
-                isDone = true;
-                break;
+            const QVariantList status = runJavaScriptSync(
+                "window.lqdHtml2Svg ? [window.lqdHtml2Svg.done === true, window.lqdHtml2Svg.stage || '', window.lqdHtml2Svg.pending || 0] : []"
+            ).toList();
+
+            if (status.size() == 3) {
+                lastStage = status[1].toString();
+                lastPending = status[2].toInt();
+
+                if (status[0].toBool()) {
+                    isDone = true;
+                    break;
+                }
+
+                // When page JS is disabled, in-page setTimeout() does not run; finalize with loaded images after 15s
+                if (!triggeredFinish && lastStage == "waiting-tasks" && timer.elapsed() >= 15000) {
+                    triggeredFinish = true;
+                    page()->runJavaScript(
+                        "if (window.lqdHtml2Svg && typeof window.lqdHtml2Svg.finishNow === 'function') window.lqdHtml2Svg.finishNow();",
+                        QWebEngineScript::ApplicationWorld
+                    );
+                }
             }
 
             Liquid::sleep(50);
@@ -1612,7 +1633,11 @@ void LiquidAppWindow::takeVectorSnapshot(void)
     if (snapshotCancelled) {
         qDebug().noquote() << "Vector snapshot cancelled";
     } else if (!isDone) {
-        qDebug().noquote() << "Timed out taking vector snapshot";
+        if (lastStage.isEmpty()) {
+            qDebug().noquote() << "Timed out taking vector snapshot (html2svg.js did not initialize)";
+        } else {
+            qDebug().noquote() << QString("Timed out taking vector snapshot (stage: %1, pending: %2)").arg(lastStage).arg(lastPending);
+        }
     } else {
         const QVariantList outcome = runJavaScriptSync("[window.lqdHtml2Svg.result, window.lqdHtml2Svg.error]", LQD_VECTOR_SNAPSHOT_TIMEOUT).toList();
 
