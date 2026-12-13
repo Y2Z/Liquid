@@ -820,6 +820,10 @@
             }
         }
 
+        if (resolved.every((stop) => stop.color[3] <= 0)) {
+            return null;
+        }
+
         return resolved.map((stop) => ({
             offset: roundAlpha(stop.offset),
             color: stop.color,
