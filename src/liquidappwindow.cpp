@@ -526,22 +526,23 @@ void LiquidAppWindow::bindKeyboardShortcuts(void)
     connect(quitAction2, SIGNAL(triggered()), this, SLOT(close()));
 
     // Connect "take snapshot" shortcut
+    // Queued so that when triggered from the context menu, the menu finishes closing and repainting first
     takeSnapshotAction = new QAction;
     takeSnapshotAction->setShortcut(QKeySequence(tr(LQD_KBD_SEQ_TAKE_SNAPSHOT)));
     addAction(takeSnapshotAction);
-    connect(takeSnapshotAction, SIGNAL(triggered()), this, SLOT(takeSnapshotSlot()));
+    connect(takeSnapshotAction, &QAction::triggered, this, &LiquidAppWindow::takeSnapshotSlot, Qt::QueuedConnection);
 
     // Connect "take full-page snapshot" shortcut
     takeSnapshotFullPageAction = new QAction;
     takeSnapshotFullPageAction->setShortcut(QKeySequence(tr(LQD_KBD_SEQ_TAKE_SNAPSHOT_FULL)));
     addAction(takeSnapshotFullPageAction);
-    connect(takeSnapshotFullPageAction, SIGNAL(triggered()), this, SLOT(takeSnapshotFullPageSlot()));
+    connect(takeSnapshotFullPageAction, &QAction::triggered, this, &LiquidAppWindow::takeSnapshotFullPageSlot, Qt::QueuedConnection);
 
     // Connect "take vector snapshot" shortcut
     takeSnapshotVectorAction = new QAction;
     takeSnapshotVectorAction->setShortcut(QKeySequence(tr(LQD_KBD_SEQ_TAKE_SNAPSHOT_VECTOR)));
     addAction(takeSnapshotVectorAction);
-    connect(takeSnapshotVectorAction, &QAction::triggered, this, &LiquidAppWindow::takeVectorSnapshot);
+    connect(takeSnapshotVectorAction, &QAction::triggered, this, &LiquidAppWindow::takeVectorSnapshot, Qt::QueuedConnection);
 
     // Connect "find" shortcut
     findAction = new QAction;
@@ -625,12 +626,9 @@ void LiquidAppWindow::contextMenuEvent(QContextMenuEvent* event)
     toggleGeometryLockAction->setText((windowGeometryIsLocked) ? tr("Unfreeze Frame Size") : tr("Freeze Frame Size"));
     toggleGeometryLockAction->setEnabled(!isFullScreen()); // Frame size can't be frozen while in full-screen mode
 
-    contextMenu->exec(QCursor::pos());
-
-    // Disabled actions don't respond to keyboard shortcuts either, and the state they reflect changes all the time
-    backAction->setEnabled(true);
-    forwardAction->setEnabled(true);
-    toggleGeometryLockAction->setEnabled(true);
+    // Non-blocking popup avoids spinning a nested QEventLoop (QMenu::exec()), which can deadlock
+    // Qt WebEngine's runJavaScript() IPC callbacks when actions (such as snapshots) run from the menu
+    contextMenu->popup(QCursor::pos());
 }
 
 bool LiquidAppWindow::eventFilter(QObject* watched, QEvent* event)
@@ -1383,6 +1381,13 @@ void LiquidAppWindow::setupContextMenu(void)
     contextMenu->addAction(editSettingsAction);
     contextMenu->addAction(quitAction);
 
+    // Disabled actions don't respond to keyboard shortcuts either, and the state they reflect changes all the time
+    connect(contextMenu, &QMenu::aboutToHide, this, [this]() {
+        backAction->setEnabled(true);
+        forwardAction->setEnabled(true);
+        toggleGeometryLockAction->setEnabled(true);
+    });
+
     setContextMenuPolicy(Qt::DefaultContextMenu);
 }
 
@@ -1895,7 +1900,8 @@ bool LiquidAppWindow::waitForDocumentToFinishLoading(void)
 
     while (!snapshotCancelled && timer.elapsed() < LQD_SNAPSHOT_LOAD_WAIT_TIMEOUT) {
         // Scripts in ApplicationWorld run even when JavaScript is disabled for the web page
-        if (runJavaScriptSync("document.readyState").toString() != "loading") {
+        const QVariant readyState = runJavaScriptSync("document.readyState");
+        if (readyState.isValid() && readyState.toString() != "loading") {
             return true;
         }
 
