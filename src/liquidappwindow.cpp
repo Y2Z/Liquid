@@ -1465,6 +1465,10 @@ QString LiquidAppWindow::getSnapshotsDirPath(void)
 
 void LiquidAppWindow::takeSnapshot(const bool fullPage)
 {
+    if (isTakingSnapshot) {
+        return;
+    }
+
     // Of the page, not of the search (if open)
     find->hideForSnapshot();
 
@@ -1485,6 +1489,11 @@ void LiquidAppWindow::takeSnapshot(const bool fullPage)
             image.save(Liquid::getUniqueFilePath(path, baseName, "png"), "PNG");
         }
     } else {
+        isTakingSnapshot = true;
+        snapshotCancelled = false;
+
+        const bool hadScrollBarsShown = hideScrollBarsForSnapshot();
+
         const QImage::Format format = QImage::Format_ARGB32;
         QImage* image = new QImage(snapshotSize * ratio, format);
         image->setDevicePixelRatio(ratio);
@@ -1500,39 +1509,14 @@ void LiquidAppWindow::takeSnapshot(const bool fullPage)
         painter->setRenderHint(QPainter::NonCosmeticDefaultPen);
 #endif
 
-#if QT_VERSION >= QT_VERSION_CHECK(5, 10, 0)
-        const bool hadScrollBarsShown = liquidAppWebSettings->testAttribute(QWebEngineSettings::ShowScrollBars);
-
-        if (hadScrollBarsShown) {
-            // Hide scrollbars before taking snapshot
-            liquidAppWebSettings->setAttribute(QWebEngineSettings::ShowScrollBars, false);
-
-            // Wait a little bit for scrollbars to disappear
-            Liquid::sleep(1500);
-
-            // qDebug() << liquidAppWebPage->renderProcessPid; // Qt 5.15 could allow us to trigger immediate page re-render by sending signal to that process
-            // liquidAppWebPage->setVisible(false); liquidAppWebPage->setVisible(true); // Try this out once Qt 5.14 is more widely available
-
-            // This is another approach for temporarily hiding scrollbars
-            // static const QString js = "'undefined' != typeof document.styleSheets && 0 < document.styleSheets.length && document.styleSheets[0].addRule('::-webkit-scrollbar', 'width: 0 !important; height: 0 !important', 0);";
-            // page()->runJavaScript(QString(js), QWebEngineScript::ApplicationWorld, [&](const QVariant& res){
-            //     // Liquid::sleep(100);
-            // });
-        }
-#endif
-
         // Render contents of QWidget into QPainter
         renderSnapshot(painter);
 
-#if QT_VERSION >= QT_VERSION_CHECK(5, 10, 0)
-        if (hadScrollBarsShown) {
-            // Bring scrollbars back after taking snapshot
-            liquidAppWebSettings->setAttribute(QWebEngineSettings::ShowScrollBars, true);
-        }
-#endif
-
         painter->end();
         delete painter;
+
+        isTakingSnapshot = false;
+        restoreScrollBarsAfterSnapshot(hadScrollBarsShown);
 
         // Save raster image to disk
         image->scaled(snapshotSize.width(), snapshotSize.height(), Qt::IgnoreAspectRatio, Qt::SmoothTransformation)
@@ -1705,11 +1689,7 @@ QImage LiquidAppWindow::captureFullPage(void)
     waitForDocumentToFinishLoading();
 
     // Hide scrollbars, otherwise they'd end up in every tile
-    const bool hadScrollBarsShown = liquidAppWebSettings->testAttribute(QWebEngineSettings::ShowScrollBars);
-    if (hadScrollBarsShown) {
-        liquidAppWebSettings->setAttribute(QWebEngineSettings::ShowScrollBars, false);
-        waitForNextFrame();
-    }
+    const bool hadScrollBarsShown = hideScrollBarsForSnapshot();
 
     // Measure the viewport (in CSS pixels) only after scrollbars are gone, since hiding them may cause the page to reflow
     const qreal viewportHeight = runJavaScriptSync("window.innerHeight").toReal();
@@ -1818,11 +1798,6 @@ QImage LiquidAppWindow::captureFullPage(void)
         }
     }
 
-    // Bring scrollbars back
-    if (hadScrollBarsShown) {
-        liquidAppWebSettings->setAttribute(QWebEngineSettings::ShowScrollBars, true);
-    }
-
     // Scroll the web view back to where it was before taking the snapshot
     page()->runJavaScript(
         QString("window.scrollTo({left: %1, top: %2, behavior: 'instant'});").arg(origScrollPos[0].toReal()).arg(origScrollPos[1].toReal()),
@@ -1834,6 +1809,9 @@ QImage LiquidAppWindow::captureFullPage(void)
     setMinimumSize(origMinimumSize);
     setMaximumSize(origMaximumSize);
     isTakingSnapshot = false;
+
+    // Bring scrollbars back (unless they were already hidden in the Liquid app's settings)
+    restoreScrollBarsAfterSnapshot(hadScrollBarsShown);
 
     return image;
 }
@@ -1974,6 +1952,140 @@ void LiquidAppWindow::waitForNextFrame(void)
 
     // Give the freshly rendered frame a moment to travel from the web engine to the widget
     Liquid::sleep(100);
+}
+
+bool LiquidAppWindow::hideScrollBarsForSnapshot(void)
+{
+#if QT_VERSION >= QT_VERSION_CHECK(5, 10, 0)
+    const bool hadScrollBarsShown = liquidAppWebSettings->testAttribute(QWebEngineSettings::ShowScrollBars);
+#else
+    const bool hadScrollBarsShown = true;
+#endif
+
+    if (!hadScrollBarsShown) {
+        return false;
+    }
+
+#if QT_VERSION >= QT_VERSION_CHECK(5, 10, 0)
+    liquidAppWebSettings->setAttribute(QWebEngineSettings::ShowScrollBars, false);
+#endif
+
+    // Changing ShowScrollBars alone does not remove scrollbars that are already laid out on the page,
+    // so inject a temporary stylesheet (hiding root, inner, and same-origin iframe scrollbars without
+    // disabling programmatic scrolling) and bounce documentElement's overflow to force an immediate relayout
+    static const QString hideScript = QStringLiteral(
+        "(function() {"
+            "const css = 'html, body, * { scrollbar-width: none !important; } "
+                         "::-webkit-scrollbar { display: none !important; width: 0 !important; height: 0 !important; }';"
+            "function applyToRoot(root, doc) {"
+                "if (!root || root.querySelector('style[data-liquid-snapshot-no-scrollbars]')) return;"
+                "const el = doc.createElement('style');"
+                "el.setAttribute('data-liquid-snapshot-no-scrollbars', '');"
+                "el.textContent = css;"
+                "const host = (root === doc) ? (doc.head || doc.documentElement) : root;"
+                "if (host) host.appendChild(el);"
+            "}"
+            "function walkDoc(doc, depth) {"
+                "if (!doc || !doc.documentElement || depth > 8) return;"
+                "applyToRoot(doc, doc);"
+                "const all = doc.querySelectorAll('*');"
+                "for (let i = 0; i < all.length; i++) {"
+                    "const node = all[i];"
+                    "if (node.shadowRoot) applyToRoot(node.shadowRoot, doc);"
+                    "if (node.localName === 'iframe') {"
+                        "try { if (node.contentDocument) walkDoc(node.contentDocument, depth + 1); } catch (e) {}"
+                    "}"
+                "}"
+            "}"
+            "walkDoc(document, 0);"
+            "const docEl = document.documentElement;"
+            "if (docEl) {"
+                "const sx = window.scrollX, sy = window.scrollY;"
+                "const s = docEl.style;"
+                "const prevVal = s.getPropertyValue('overflow');"
+                "const prevPrio = s.getPropertyPriority('overflow');"
+                "s.setProperty('overflow', 'hidden', 'important');"
+                "void docEl.offsetHeight;"
+                "if (prevVal) s.setProperty('overflow', prevVal, prevPrio);"
+                "else s.removeProperty('overflow');"
+                "void docEl.offsetHeight;"
+                "window.scrollTo({ left: sx, top: sy, behavior: 'instant' });"
+            "}"
+            "return true;"
+        "})()"
+    );
+
+    runJavaScriptSync(hideScript);
+    waitForNextFrame();
+
+    return true;
+}
+
+void LiquidAppWindow::restoreScrollBarsAfterSnapshot(const bool hadScrollBarsShown)
+{
+    if (!hadScrollBarsShown) {
+        return;
+    }
+
+#if QT_VERSION >= QT_VERSION_CHECK(5, 10, 0)
+    liquidAppWebSettings->setAttribute(QWebEngineSettings::ShowScrollBars, true);
+#endif
+
+    static const QString restoreScript = QStringLiteral(
+        "(function() {"
+            "function removeFromRoot(root) {"
+                "if (!root) return;"
+                "const styles = root.querySelectorAll('style[data-liquid-snapshot-no-scrollbars]');"
+                "for (let i = 0; i < styles.length; i++) styles[i].remove();"
+            "}"
+            "function walkDoc(doc, depth) {"
+                "if (!doc || !doc.documentElement || depth > 8) return;"
+                "removeFromRoot(doc);"
+                "const all = doc.querySelectorAll('*');"
+                "for (let i = 0; i < all.length; i++) {"
+                    "const node = all[i];"
+                    "if (node.shadowRoot) removeFromRoot(node.shadowRoot);"
+                    "if (node.localName === 'iframe') {"
+                        "try { if (node.contentDocument) walkDoc(node.contentDocument, depth + 1); } catch (e) {}"
+                    "}"
+                "}"
+            "}"
+            "walkDoc(document, 0);"
+            "if (document.documentElement) void document.documentElement.offsetHeight;"
+        "})()"
+    );
+
+    page()->runJavaScript(restoreScript, QWebEngineScript::ApplicationWorld);
+
+    // Force Blink to lay scrollbars out again once ShowScrollBars = true has taken effect
+    QPointer<LiquidAppWindow> self(this);
+    QTimer::singleShot(LQD_SCROLLBARS_RELAYOUT_DELAY, this, [self]() {
+        if (!self || self->isTakingSnapshot) {
+            return;
+        }
+#if QT_VERSION >= QT_VERSION_CHECK(5, 10, 0)
+        if (!self->liquidAppWebSettings->testAttribute(QWebEngineSettings::ShowScrollBars)) {
+            return;
+        }
+#endif
+        static const QString relayoutScript = QStringLiteral(
+            "(function() {"
+                "const docEl = document.documentElement;"
+                "if (!docEl) return;"
+                "const sx = window.scrollX, sy = window.scrollY;"
+                "const s = docEl.style;"
+                "const prevVal = s.getPropertyValue('overflow');"
+                "const prevPrio = s.getPropertyPriority('overflow');"
+                "s.setProperty('overflow', 'hidden', 'important');"
+                "void docEl.offsetHeight;"
+                "if (prevVal) s.setProperty('overflow', prevVal, prevPrio);"
+                "else s.removeProperty('overflow');"
+                "void docEl.offsetHeight;"
+                "window.scrollTo({ left: sx, top: sy, behavior: 'instant' });"
+            "})()"
+        );
+        self->page()->runJavaScript(relayoutScript, QWebEngineScript::ApplicationWorld);
+    });
 }
 
 void LiquidAppWindow::toggleFullScreenMode(void)
