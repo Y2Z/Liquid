@@ -97,6 +97,8 @@ private:
     QVariant runJavaScriptSync(const QString& js, const int timeoutMs = 5000);
     void waitForNextFrame(void);
     bool waitForDocumentToFinishLoading(void);
+    bool hideScrollBarsForSnapshot(void);
+    void restoreScrollBarsAfterSnapshot(const bool hadScrollBarsShown);
     void applyIcon(void);
     void editSettings(void);
     void maybeFetchIcon(void);
